@@ -29,6 +29,7 @@ def sweep(
     save_path: str | Path | None = None,
     recompute: bool = False,
     overwrite_existing: bool = False,
+    quiet: bool = False,
     **kwargs: Any
 ) -> pd.DataFrame:
     sig = inspect.signature(f)
@@ -69,7 +70,7 @@ def sweep(
 
     new_records = []
 
-    for combo in tqdm(all_combinations, desc="Sweeping", leave=True):
+    for combo in tqdm(all_combinations, desc="Sweeping", leave=True, disable=quiet):
         argset = static_kwargs.copy()
 
         current_desc = []
@@ -81,10 +82,12 @@ def sweep(
         input_key = tuple(normalize_val(argset[k]) for k in input_columns)
 
         if not recompute and input_key in used_keys:
-            tqdm.write(f"[SKIP] {' | '.join(current_desc)}")
+            if not quiet:
+                tqdm.write(f"[SKIP] {' | '.join(current_desc)}")
             continue
 
-        tqdm.write(f"[RUN]  {' | '.join(current_desc)}")
+        if not quiet:
+            tqdm.write(f"[RUN]  {' | '.join(current_desc)}")
 
         call_args = {k: argset[k] for k in param_names if k in argset}
         output = f(**call_args)
