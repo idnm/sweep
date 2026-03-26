@@ -7,6 +7,7 @@ from tqdm import tqdm
 from pathlib import Path
 import numpy as np
 from typing import Optional
+import traceback  # NEW
 
 
 @dataclass
@@ -26,7 +27,7 @@ def normalize_val(v):
 
 def sweep(
     f: Callable,
-    save_path: str | Path | None = None,
+    save_dir: str | Path | None = None,
     recompute: bool = False,
     overwrite_existing: bool = False,
     quiet: bool = False,
@@ -61,8 +62,8 @@ def sweep(
     input_columns = [k for k in kwargs if not isinstance(kwargs[k], SweepArgument)] + \
                     [k for axis in sorted(sweep_axes) for k, _ in sweep_axes[axis]]
 
-    if save_path and not overwrite_existing and Path(save_path).exists():
-        existing_df = pd.read_csv(save_path)
+    if save_dir and not overwrite_existing and Path(save_dir).exists():
+        existing_df = pd.read_csv(save_dir)
         used_keys = {
             tuple(normalize_val(row[k]) for k in input_columns)
             for _, row in existing_df.iterrows()
@@ -90,23 +91,38 @@ def sweep(
             tqdm.write(f"[RUN]  {' | '.join(current_desc)}")
 
         call_args = {k: argset[k] for k in param_names if k in argset}
-        output = f(**call_args)
-        if not isinstance(output, dict):
-            raise ValueError("Function `f` must return a dictionary")
 
-        record = argset.copy()
-        record.update(output)
+        # NEW: isolate failures so the sweep continues
+        try:
+            output = f(**call_args)
+            if not isinstance(output, dict):
+                raise ValueError("Function `f` must return a dictionary")
+            record = argset.copy()
+            record.update(output)
+            record["_ok"] = True
+            record["_error"] = ""
+            record["_traceback"] = ""
+        except Exception as e:
+            if not quiet:
+                tqdm.write(f"[FAIL] {' | '.join(current_desc)} | {type(e).__name__}: {e}")
+            record = argset.copy()
+            record["_ok"] = False
+            record["_error"] = f"{type(e).__name__}: {e}"
+            record["_traceback"] = traceback.format_exc()
+
         new_records.append(record)
 
-    result_df = pd.DataFrame.from_records(new_records)
+        # Save intermediate results after each function call
+        if save_dir:
+            sp = Path(save_dir)
+            partial_df = pd.DataFrame.from_records(new_records)
+            if overwrite_existing or not sp.exists():
+                partial_df.to_csv(sp, index=False)
+            else:
+                full_df = pd.concat([existing_df, partial_df], ignore_index=True) if existing_df is not None else partial_df
+                full_df.to_csv(sp, index=False)
 
-    if save_path:
-        save_path = Path(save_path)
-        if overwrite_existing or not save_path.exists():
-            result_df.to_csv(save_path, index=False)
-        else:
-            full_df = pd.concat([existing_df, result_df], ignore_index=True)
-            full_df.to_csv(save_path, index=False)
+    result_df = pd.DataFrame.from_records(new_records)
 
     if existing_df is not None and not overwrite_existing:
         return pd.concat([existing_df, result_df], ignore_index=True)
